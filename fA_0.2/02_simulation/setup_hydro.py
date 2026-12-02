@@ -8,10 +8,10 @@ For every data file given it:
   1. reads the file (types from the Masses / atom comments = original names:
      1 anchor, 2 rigid, 3 flexible, 4 shell, 5 A, 6 cargo),
   2. adds the cargo at (0, 0, 12.5) if the file has none,
-  3. sets angles with YOUR rule, by names, order independent (theta0 = 180):
-        1-2-2 -> 5   2-2-2 -> 5   2-2-3 -> 3   2-3-3 -> 2
-        1-2-5 -> 3 (A between anchor and rigid)   2-2-5 -> 3   2-5-5 -> 2   2-3-5 -> 2
-        everything else -> 0   (edit K_TABLE to change)
+  3. sets angles with the same rule as the no-hydrophobe runs, order independent (theta0 = 180):
+        1-2-2 -> 5   2-2-2 -> 5   2-2-3 -> 3   2-3-3 -> 2   everything else -> 0
+     angles are independent of A: each A bead first takes the name of its region
+     (rigid region -> 2, flexible region -> 3), so a brush with A gets the same angles as without A
      one angle type per atom-name combination is written into the run copy of the data file,
   4. pairs: everything WCA, except A-A: epsilon 1.5 (--aa-eps), sigma 1.0, cutoff 2.5,
      cargo-bead sigma = (sigma_c + 1)/2 with WCA cutoff,
@@ -28,8 +28,7 @@ Options (defaults = what you run now):
    --sigmas 0.5 1 2 3 4 5 6 7 8   --nruns 50   --prod-steps 2000000   --equil-steps 20000
    --cargo-langevin 1.0   --escape 60   --aa-eps 1.5   --aa-cut 2.5
    --start-run 1          first run number (51 = add runs 51-100 to an existing set of 50)
-   --angle-by-region      instead count an A bead as rigid (2) in the rigid region and flexible (3)
-                          in the flexible region before applying the rule
+   --rigid-beads N        rigid beads after the anchor (default: found from the file, printed)
    --no-start             only write the folders, do not submit / start
    --par 5 --np 4         runs at the same time x MPI ranks per run (par x np = cores of the job)
    --partition small --time 3-00:00:00 --ntasks 20
@@ -205,7 +204,7 @@ def original_names(L, idx):
     return names
 
 
-def prepare_data(src, dst, k_rule_fn, by_type):
+def prepare_data(src, dst, k_rule_fn, rigid_beads=None):
     L = open(src).read().split("\n")
     idx = sections(L)
     ntypes = int(next(l.split()[0] for l in L if l.strip().endswith("atom types")))
@@ -270,14 +269,20 @@ def prepare_data(src, dst, k_rule_fn, by_type):
         for k, i in enumerate(seq):
             pos[i] = k
     rpos = [pos[i] for i, v in name.items() if v == 2 and i in pos]
-    B = max(rpos) if rpos else 0            # rigid region = chain positions 1..B
+    B = rigid_beads if rigid_beads is not None else (max(rpos) if rpos else 0)   # rigid region = 1..B
+    bad = sum(1 for i, v in name.items() if i in pos and ((v == 3 and pos[i] <= B) or (v == 2 and pos[i] > B)))
+    if bad:
+        sys.exit(f"{src}: {bad} beads do not fit rigid region 1..{B} (give --rigid-beads)")
     eff = {}
     for i, v in name.items():
         if v == 5 and i in pos:
             eff[i] = 2 if pos[i] <= B else 3    # A counts as rigid / flexible by region
         else:
             eff[i] = v
-    use = name if by_type else eff
+    use = eff                               # A never enters the angle rule
+    nAr = sum(1 for i, v in name.items() if v == 5 and i in pos and pos[i] <= B)
+    nAf = sum(1 for i, v in name.items() if v == 5 and i in pos and pos[i] > B)
+    msgs.append(f"A beads counted as rigid: {nAr}, as flexible: {nAf}")
 
     # ---- angles: one angle type per (sorted) effective combination
     ni, nj = block(L, idx["Angles"])
@@ -309,17 +314,13 @@ def prepare_data(src, dst, k_rule_fn, by_type):
                 B=B, angle_block="\n".join(angle_lines), table=table, msgs=msgs)
 
 
-# YOUR explicit angle rule, by original names (1 anchor, 2 rigid, 3 flexible, 5 A),
-# order independent (1-5-2 = 1-2-5 = 2-5-1 ...). Everything not listed -> 0.
+# Same rule as the no-hydrophobe runs, by names (1 anchor, 2 rigid, 3 flexible),
+# order independent. Everything not listed -> 0. A (5) never appears: it is replaced by its region.
 K_TABLE = {
     (1, 2, 2): 5.0,   # anchor + 2 rigid
     (2, 2, 2): 5.0,   # 3 rigid
     (2, 2, 3): 3.0,   # 2 rigid + 1 flexible
     (2, 3, 3): 2.0,   # 1 rigid + 2 flexible
-    (1, 2, 5): 3.0,   # A between anchor and rigid
-    (2, 2, 5): 3.0,   # 2 rigid + 1 A
-    (2, 5, 5): 2.0,   # 1 rigid + 2 A
-    (2, 3, 5): 2.0,   # 1 rigid + 1 A + 1 flexible
 }
 
 
@@ -357,7 +358,7 @@ def main():
     ap.add_argument("--escape", type=float, default=60.0)
     ap.add_argument("--aa-eps", type=float, default=1.5)
     ap.add_argument("--aa-cut", type=float, default=2.5)
-    ap.add_argument("--angle-by-region", action="store_true")
+    ap.add_argument("--rigid-beads", type=int, default=None)
     ap.add_argument("--seed", type=int, default=12345)
     ap.add_argument("--no-start", action="store_true")
     ap.add_argument("--par", type=int, default=5)
@@ -387,14 +388,14 @@ def main():
         run_data = os.path.join(sysdir, fname)
         if os.path.abspath(src) != run_data:
             shutil.copy(src, os.path.join(sysdir, fname + ".orig"))
-        T = prepare_data(src, run_data, k_rule, not a.angle_by_region)
+        T = prepare_data(src, run_data, k_rule, a.rigid_beads)
         print(f"\n=== {sysname}  ({fname})")
         for m in T["msgs"]:
             print("   " + m)
         print(f"   types: anchor={T['anchor']} polymer={T['polymer']} shell={T['shell']} A={T['A'] or 'none'} "
               f"cargo={T['cargo']};  rigid region = chain positions 1..{T['B']}")
         print(f"   pairs: all WCA" + (f", A-A eps {a.aa_eps:g} cutoff {a.aa_cut:g}" if T["A"] else " (no A type found)"))
-        print("   angles (" + ("A counted as rigid/flexible by region" if a.angle_by_region else "by type names, A = 5") + "):")
+        print("   angles (independent of A: A counted as rigid/flexible by region):")
         for at, key, k in T["table"]:
             print(f"      type {at:2d}  {'-'.join(map(str, key)):6s} K = {k:g}")
         jobs = []
