@@ -2,7 +2,9 @@
 """
 Axial umbrella sampling of the cargo PMF(z), HALF pore (z = 0 .. ZMAX), mirrored in analysis.
 Same force field as the transport runs (imports setup_hydro.py: types, cargo, WCA + A-A pairs,
-your angle table K_TABLE), so PMFs and transport runs describe the same pore.
+its angle table K_TABLE), so PMFs and transport runs describe the same pore.
+Angles are independent of A: each A bead takes the name of its region (rigid -> 2, flexible -> 3)
+before the angle rule, exactly as in setup_hydro.py.
 
     python setup_umbrella.py 50_tp05.data 75_tp05.data --sigmas 4 --reps 3
     python setup_umbrella.py 0_05.data 25_05.data 50_05.data 75_05.data 100_05.data --sigmas 4
@@ -120,6 +122,8 @@ def main():
     ap.add_argument("--aa-eps", type=float, default=1.5)
     ap.add_argument("--aa-cut", type=float, default=2.5)
     ap.add_argument("--seed", type=int, default=24680)
+    ap.add_argument("--rigid-beads", type=int, default=None,
+                    help="rigid beads after the anchor (default: found from the file, printed)")
     ap.add_argument("--no-start", action="store_true")
     ap.add_argument("--par", type=int, default=5)
     ap.add_argument("--np", type=int, default=4)
@@ -152,12 +156,12 @@ def main():
         sysname = re.sub(r"_?(05)?\.data$", "", fname)
         sysdir = os.path.join(base, sysname); os.makedirs(sysdir, exist_ok=True)
         run_data = os.path.join(sysdir, "umb_" + fname)
-        T = H.prepare_data(src, run_data, H.k_rule, True)
+        T = H.prepare_data(src, run_data, H.k_rule, a.rigid_beads)
         print(f"\n=== {sysname}  ({fname})")
         for m in T["msgs"]:
             print("   " + m)
         print(f"   types: anchor={T['anchor']} polymer={T['polymer']} shell={T['shell']} "
-              f"A={T['A'] or 'none'} cargo={T['cargo']}")
+              f"A={T['A'] or 'none'} cargo={T['cargo']};  rigid region = chain positions 1..{T['B']}")
         for at, key, kk in T["table"]:
             print(f"      angle type {at:2d}  {'-'.join(map(str, key)):6s} K = {kk:g}")
         jobs = []
