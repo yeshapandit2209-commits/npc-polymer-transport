@@ -19,8 +19,6 @@ Python 3.6+, no numpy.
 Force field (from lammps_*.config, with the requested changes)
     all pairs WCA (eps 1, sigma 1, rc 2^(1/6)), except A-A (name 5): eps --eps-aa (1.5), rc 2.5
     bond harmonic 100 1.0, special_bonds lj 0 1 1, angle harmonic theta0 180,
-    K by sorted name triple (k = 5 system; A = name 5):
-      1-2-2 5 | 2-2-2 5 | 2-2-3 3 | 2-3-3 2 | 1-2-5 3 | 2-2-5 3 | 2-5-5 2 | 2-3-5 2 | everything else 0
     anchors (name 1) and shell (name 4) frozen; polymer NVT at T = 1 (Tdamp 1.0), dt 0.005
 """
 import argparse, os, re, sys, glob
