@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """
 Equilibrate brush data files (no cargo) with the k = 5 angle rule and A-A epsilon 1.5.
-Angles are independent of A: every A bead takes the name of its region before the angle rule is
-applied.
 Python 3.6+, no numpy.
 
     python3 setup_equil.py --groups s,db  *.data        (cluster 1)
@@ -21,14 +19,15 @@ Python 3.6+, no numpy.
 Force field (from lammps_*.config, with the requested changes)
     all pairs WCA (eps 1, sigma 1, rc 2^(1/6)), except A-A (name 5): eps --eps-aa (1.5), rc 2.5
     bond harmonic 100 1.0, special_bonds lj 0 1 1, angle harmonic theta0 180,
+    K by sorted name triple (k = 5 system; A = name 5):
+      1-2-2 5 | 2-2-2 5 | 2-2-3 3 | 2-3-3 2 | 1-2-5 3 | 2-2-5 3 | 2-5-5 2 | 2-3-5 2 | everything else 0
     anchors (name 1) and shell (name 4) frozen; polymer NVT at T = 1 (Tdamp 1.0), dt 0.005
 """
 import argparse, os, re, sys, glob
 from collections import defaultdict, OrderedDict
 
-# same rule as the no-hydrophobe runs (names: 1 anchor, 2 rigid, 3 flexible); everything else -> 0.
-# A (name 5) never appears here: it is replaced by 2 or 3 according to its region first.
-K_TABLE = {(1, 2, 2): 5.0, (2, 2, 2): 5.0, (2, 2, 3): 3.0, (2, 3, 3): 2.0}
+K_TABLE = {(1, 2, 2): 5.0, (2, 2, 2): 5.0, (2, 2, 3): 3.0, (2, 3, 3): 2.0,
+           (1, 2, 5): 3.0, (2, 2, 5): 3.0, (2, 5, 5): 2.0, (2, 3, 5): 2.0}
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("datafiles", nargs="+")
@@ -40,8 +39,6 @@ p.add_argument("--dump-every", type=int, default=50000)
 p.add_argument("--thermo", type=int, default=10000)
 p.add_argument("--restart-every", type=int, default=1000000)
 p.add_argument("--seed", type=int, default=12345)
-p.add_argument("--rigid-beads", type=int, default=None,
-               help="number of rigid beads after the anchor (default: found from the file, see output)")
 p.add_argument("--cores", type=int, default=48)
 p.add_argument("--np", type=int, nargs="+", default=None, help="override cores per run, one value per group")
 p.add_argument("--outdir", default="equil")
@@ -98,16 +95,13 @@ def prepare(src, dst):
         sys.exit("%s: need names 1 (anchor) and 4 (shell); found %s" % (src, sorted(names)))
     if any(c == 1 for c in count.values()):
         print("   note: %s has a single-atom type (cargo?) -> it is treated as polymer and will move" % src)
-    eff, B, nAr, nAf = region_names(L, idx, name, src)
-    print("   %s: rigid region = chain beads 1..%d after the anchor; A beads counted as rigid %d, as flexible %d"
-          % (os.path.basename(src), B, nAr, nAf))
-    # angles: one type per sorted name triple, A replaced by its region (2 or 3)
+    # angles: one type per sorted name triple
     ni, nj = block(L, idx["Angles"])
     combos, rows = OrderedDict(), []
     for l in L[ni:nj]:
         q = l.split("#")[0].split()
         tri = [int(x) for x in q[2:5]]
-        key = tuple(sorted(eff[x] for x in tri))
+        key = tuple(sorted(name[x] for x in tri))
         if key not in combos:
             combos[key] = len(combos) + 1
         rows.append("%s %d %d %d %d" % (q[0], combos[key], tri[0], tri[1], tri[2]))
@@ -123,40 +117,6 @@ def prepare(src, dst):
         skip = False; out.append(l)
     open(dst, "w").write("\n".join(out))
     return tname, combos
-
-
-def region_names(L, idx, name, src):
-    """chain position of every bead from the bonds; A (5) -> 2 inside the rigid region, 3 outside"""
-    bi, bj = block(L, idx["Bonds"])
-    adj = defaultdict(list)
-    for l in L[bi:bj]:
-        q = l.split("#")[0].split(); x, y = int(q[2]), int(q[3]); adj[x].append(y); adj[y].append(x)
-    pos, chains = {}, []
-    for a0 in [i for i, v in name.items() if v == 1]:
-        seq, prev, cur = [a0], None, a0
-        while True:
-            nx = [n for n in adj[cur] if n != prev and n not in seq]
-            if not nx:
-                break
-            prev, cur = cur, nx[0]; seq.append(cur)
-        chains.append(seq)
-        for k, i in enumerate(seq):
-            pos[i] = k
-    if a.rigid_beads is not None:
-        B = a.rigid_beads
-    else:
-        rp = [pos[i] for i, v in name.items() if v == 2 and i in pos]
-        B = max(rp) if rp else 0
-    # check: rigid region must be beads 1..B (only 2 or 5), flexible region beads > B (only 3 or 5)
-    bad = sum(1 for i, v in name.items() if i in pos and ((v == 3 and pos[i] <= B) or (v == 2 and pos[i] > B)))
-    if bad:
-        sys.exit("%s: %d beads do not fit rigid region 1..%d (give --rigid-beads)" % (src, bad, B))
-    eff = {}
-    for i, v in name.items():
-        eff[i] = (2 if pos.get(i, 0) <= B else 3) if v == 5 else v
-    nAr = sum(1 for i, v in name.items() if v == 5 and pos.get(i, 0) <= B)
-    nAf = sum(1 for i, v in name.items() if v == 5 and pos.get(i, 0) > B)
-    return eff, B, nAr, nAf
 
 
 def types_of(tname, n):
